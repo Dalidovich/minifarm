@@ -19,6 +19,7 @@
   let placing = null;
   let auditDay = 0;
   let pressed = null;
+  let awayReport = null;
   const cache = {};
 
   function $(id) { return document.getElementById(id); }
@@ -92,6 +93,7 @@
     el.side.innerHTML =
       '<div class="logo">' + t('title') + '</div>' +
       '<div class="card stats">' +
+        (G.isReal() ? '<div class="row mode-tag" title="' + t('mode.tagTip') + '">' + ico('hourglass') + '<span>' + t('mode.tag') + '</span></div>' : '') +
         '<div class="row big">' + ico('coin') + '<span id="st-coins"></span></div>' +
         '<div class="row">' + ico('star') + '<span id="st-level"></span></div>' +
         '<div class="bar"><i id="st-xp"></i></div>' +
@@ -269,7 +271,7 @@
     if (s.rent[u.id]) return '<div class="tag done rent">' + t('rent.left', { time: durationText(G.rentLeft(u.id)) }) + '</div>';
     const cost = G.rentCost(u.id);
     return '<button class="btn buy' + (s.coins < cost ? ' poor' : '') + '" data-rent="' + u.id + '" title="' +
-      t('rent.tip', { time: durationText(C.rentLength) }) + '">' + t('rent.take') + ' ' + ico('coin', 'tiny') + cost + '</button>';
+      t('rent.tip', { time: durationText(G.rentLength()) }) + '">' + t('rent.take') + ' ' + ico('coin', 'tiny') + cost + '</button>';
   }
 
   function shopHtml() {
@@ -456,7 +458,7 @@
     const bought = C.upgrades.reduce(function (sum, u) { return sum + G.ownedLevel(u.id); }, 0);
     const levels = C.upgrades.reduce(function (sum, u) { return sum + u.levels.length; }, 0);
     const farm = [
-      statHtml(S.icons.sun, 'stats.days', Math.floor(s.time / C.dayLength) + 1),
+      statHtml(S.icons.sun, 'stats.days', Math.floor(s.time / G.dayLength()) + 1),
       statHtml(S.icons.hammock, 'stats.played', playedText(st.played)),
       statHtml(S.icons.coin, 'stats.earned', st.earned),
       statHtml(S.icons.bag, 'stats.spent', st.spent),
@@ -502,6 +504,28 @@
       t(on ? 'set.on' : 'set.off') + '</button></div>';
   }
 
+  function modesHtml() {
+    return ['normal', 'real'].map(function (mode) {
+      return '<button class="btn' + (G.mode === mode ? ' green' : '') + '" data-gamemode="' + mode + '">' + t('mode.' + mode) + '</button>';
+    }).join('');
+  }
+
+  function awayHtml() {
+    const r = awayReport;
+    const rows = [statHtml(S.icons.hammock, 'away.time', playedText(r.time))];
+    const lines = [
+      [S.icons.coin, 'away.coins', r.coins], [S.icons.seeds, 'away.harvested', r.harvested], [S.rot, 'away.rotted', r.rotted],
+      [S.rot, 'away.spread', r.spread], [S.icons.egg, 'away.eggs', r.eggs], [S.eggBad, 'away.spoiled', r.spoiled],
+      [S.icons.apple, 'away.apples', r.apples], [S.icons.apple, 'away.fallen', r.fallen], [S.icons.apple, 'away.applesRotted', r.applesRotted],
+      [S.feeder[0], 'away.feeder', r.feeder]
+    ];
+    lines.forEach(function (line) {
+      if (line[2]) rows.push(statHtml(line[0], line[1], line[2]));
+    });
+    return '<div class="p-head"><span>' + t('away.title') + '</span><button class="p-x" data-close>×</button></div>' +
+      '<div class="p-list">' + rows.join('') + (rows.length < 2 ? '<div class="barn-facts"><span>' + t('away.quiet') + '</span></div>' : '') + '</div>';
+  }
+
   function settingsHtml() {
     const st = G.state.settings;
     const langs = Object.keys(MF.locales).map(function (code) {
@@ -512,6 +536,8 @@
       toggleHtml('set.sound', st.sound, 'sound') +
       toggleHtml('set.music', st.music, 'music') +
       '<div class="s-row"><span>' + t('set.lang') + '</span><span class="s-group">' + langs + '</span></div>' +
+      '<div class="s-row"><span>' + t('set.mode') + '</span><span class="s-group">' + modesHtml() + '</span></div>' +
+      '<div class="s-note">' + t('set.modeNote') + '</div>' +
       '<div class="s-note">' + t('set.resetNote') + '</div>' +
       '<div class="s-row"><span></span><button class="btn red" data-set="reset">' + t(resetArmed ? 'set.resetConfirm' : 'set.reset') + '</button></div>' +
       '</div>';
@@ -521,7 +547,10 @@
     if (!modalKind) return;
     if (modalKind === 'audit' && !G.hasAudit(auditDay)) return closeModal();
     if (modalKind === 'manager' && !G.hasPolicy()) return closeModal();
-    const html = { shop: shopHtml, barn: barnHtml, hands: handsHtml, manager: managerHtml, relics: relicsHtml, stats: statsHtml, settings: settingsHtml, audit: auditHtml };
+    const html = {
+      shop: shopHtml, barn: barnHtml, hands: handsHtml, manager: managerHtml, relics: relicsHtml, stats: statsHtml, settings: settingsHtml, audit: auditHtml,
+      away: awayHtml
+    };
     setHtml('panel', el.panel, html[modalKind]());
   }
 
@@ -612,6 +641,18 @@
       G.sellAll();
       return renderModal();
     }
+    if (target.dataset.gamemode) {
+      MF.audio.play('click');
+      if (G.setMode(target.dataset.gamemode)) {
+        placing = null;
+        MF.render.hover = null;
+        MF.render.placing = null;
+        MF.render.rebuild();
+        U.rebuild();
+        if (U.resume()) return;
+      }
+      return renderModal();
+    }
     if (target.dataset.lang) {
       G.state.settings.lang = target.dataset.lang;
       MF.i18n.set(target.dataset.lang);
@@ -651,7 +692,7 @@
   }
 
   function clockText(time) {
-    const phase = (time % C.dayLength) / C.dayLength;
+    const phase = (time % G.dayLength()) / G.dayLength();
     const minutes = Math.floor(((6 + phase * 24) % 24) * 6) * 10;
     return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
   }
@@ -659,10 +700,31 @@
   function ripeText(plot) {
     if (!G.state.up.almanac) return '';
     const ripe = G.ripening(plot);
-    const day = Math.floor(ripe.at / C.dayLength);
-    const today = day === Math.floor(G.state.time / C.dayLength);
+    const day = Math.floor(ripe.at / G.dayLength());
+    const today = day === Math.floor(G.state.time / G.dayLength());
     const when = today ? clockText(ripe.at) : t('info.ripeDay', { n: day + 1, time: clockText(ripe.at) });
     return t('info.ripeAt', { time: when }) + (ripe.watered ? '' : ' ' + t('info.ifWatered'));
+  }
+
+  function small(text) { return '<br><small>' + text + '</small>'; }
+
+  function humusText(value) { return t('info.humus', { pct: Math.round(value * 100) }); }
+
+  function realRipeText(plot) {
+    const state = G.ripeState(plot);
+    if (!G.isReal() || (state !== 'ripe' && state !== 'overripe')) return '';
+    const time = durationText(G.ripeLeft(plot));
+    return small('<span class="' + (state === 'overripe' ? 'bad' : '') + '">' + t('info.' + state, { time: time }) + '</span>');
+  }
+
+  function realTreeTip(tree) {
+    const bonus = tree.bonus > 0 ? small(humusText(tree.bonus)) : '';
+    if (tree.apples) return t('tip.tree') + small(t('info.falls', { time: durationText(tree.hang) })) + bonus;
+    if (tree.ground.length) {
+      const oldest = Math.max.apply(null, tree.ground.map(function (apple) { return apple.age; }));
+      return t('tip.tree') + small(t('info.groundRots', { time: durationText(C.real.appleGround - oldest) })) + bonus;
+    }
+    return t('tip.treeEmpty') + small(t('info.applesIn', { time: durationText(G.treeGrowLeft(tree)) })) + bonus;
   }
 
   function tooltipHtml(p) {
@@ -670,7 +732,15 @@
     if (!p) return '';
     if (p.type === 'well') return t('tip.well');
     if (p.type === 'barn') return t('tip.barn', { n: G.stockTotal(), max: G.barnCapacity() });
-    if (p.type === 'egg') return t('tip.egg');
+    if (p.type === 'egg') return t('tip.egg') + (G.isReal() ? small(t('info.eggSpoils', { time: durationText(C.real.eggSpoil - s.eggs[p.index].age) })) : '');
+    if (p.type === 'fallen') {
+      const apple = s.trees[p.tree].ground[p.index];
+      return t('tip.fallen') + small(t('info.groundRots', { time: durationText(C.real.appleGround - apple.age) }));
+    }
+    if (p.type === 'feeder') {
+      if (s.feeder <= 0) return t('tip.feederEmpty') + small(t('tip.feederHint'));
+      return t('tip.feeder', { time: durationText(s.feeder) }) + small(t('tip.feederHint'));
+    }
     if (p.type === 'house') return t('tip.house');
     if (p.type === 'firefly') return t('tip.firefly');
     if (p.type === 'hat') return t('tip.hat');
@@ -690,21 +760,26 @@
       return t('tip.pond') + ' <span class="' + (s.coins < cost ? 'bad' : '') + '">' + ico('coin', 'tiny') + cost + '</span>' +
         (G.relicsLeft().length ? '<br><small>' + t('relics.chance', { pct: Math.round(G.relicChance() * 100) }) + '</small>' : '');
     }
-    if (p.type === 'tree') return t(s.trees[p.index].apples ? 'tip.tree' : 'tip.treeEmpty');
+    if (p.type === 'tree') return G.isReal() ? realTreeTip(s.trees[p.index]) : t(s.trees[p.index].apples ? 'tip.tree' : 'tip.treeEmpty');
     const plot = s.plots[p.index];
+    const humus = plot.humus ? small(humusText(C.real.humusGrow)) : '';
     if (p.action === 'till') return t('act.till');
     if (p.action === 'plant') {
       const crop = G.cropById[s.selected];
       const cost = G.seedCost(crop) * p.targets.length;
       return t('act.plant', { name: t('crop.' + crop.id) }) + ' <span class="' + (s.coins < G.seedCost(crop) ? 'bad' : '') + '">' +
-        ico('coin', 'tiny') + cost + '</span>';
+        ico('coin', 'tiny') + cost + '</span>' + humus;
+    }
+    if (plot.kind === 'rot') {
+      return t('info.rot', { name: t('crop.' + plot.crop) }) + small(t('info.spreads', { time: durationText(G.rotLeft(plot)) }));
     }
     if (plot.kind !== 'crop') return '';
     const name = t('crop.' + plot.crop);
     const pollen = plot.pollen ? '<br><small>' + t('info.pollen') + '</small>' : '';
-    if (p.action === 'harvest') return t('act.harvest', { name: name }) + pollen;
-    const pct = Math.floor((plot.growth / G.cropById[plot.crop].time) * 100);
-    const info = t('info.growing', { name: name, pct: pct }) + (plot.pollen ? ' · ' + t('info.pollen') : '');
+    if (p.action === 'harvest') return t('act.harvest', { name: name }) + pollen + realRipeText(plot);
+    const pct = Math.floor((plot.growth / G.cropTime(plot.crop)) * 100);
+    const info = t('info.growing', { name: name, pct: pct }) + (plot.pollen ? ' · ' + t('info.pollen') : '') +
+      (plot.humus ? '<br>' + humusText(C.real.humusGrow) : '');
     if (p.action === 'uproot') return t('act.uproot', { name: name }) + '<br><small>' + info + '</small>';
     const ripe = ripeText(plot);
     if (p.action === 'water') return t('act.water') + '<br><small>' + info + (ripe ? '<br>' + ripe : '') + '</small>';
@@ -752,7 +827,7 @@
     const cap = G.canCapacity();
     setText($('st-water'), s.up.sprinkler ? '∞' : s.water + '/' + cap);
     $('st-waterbar').style.width = (s.up.sprinkler ? 100 : Math.round((s.water / cap) * 100)) + '%';
-    setText($('st-day'), t('day', { n: Math.floor(s.time / C.dayLength) + 1 }));
+    setText($('st-day'), t('day', { n: Math.floor(s.time / G.dayLength()) + 1 }));
     setText($('st-clock'), clockText(s.time));
     const sky = S.url(MF.render.darkness() > 0.5 ? S.icons.moon : S.icons.sun);
     if (cache.sky !== sky) {
@@ -803,7 +878,24 @@
 
   U.open = openModal;
 
+  U.away = function (report) {
+    awayReport = report;
+    openModal('away');
+  };
+
+  U.resume = function () {
+    const report = G.resume();
+    if (report) U.away(report);
+    return !!report;
+  };
+
+  U.catchUp = function (seconds) {
+    const report = G.catchUp(seconds);
+    if (report) U.away(report);
+  };
+
   U.float = function (x, y, text, kind) {
+    if (G.catching) return;
     const node = document.createElement('div');
     node.className = 'float ' + (kind || '');
     node.textContent = text;
@@ -814,6 +906,7 @@
   };
 
   U.toast = function (html, icon) {
+    if (G.catching) return;
     const node = document.createElement('div');
     node.className = 'toast';
     node.innerHTML = (icon ? ico(icon) : '') + '<span>' + html + '</span>';

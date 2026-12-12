@@ -170,6 +170,7 @@
   };
 
   R.burst = function (x, y, colors, count) {
+    if (MF.game.catching) return;
     for (let i = 0; i < count; i++) {
       particles.push({
         x: x + (Math.random() - 0.5) * 8,
@@ -183,6 +184,7 @@
   };
 
   R.hearts = function (x, y, count) {
+    if (MF.game.catching) return;
     for (let i = 0; i < count; i++) {
       particles.push({
         x: x + (i - (count - 1) / 2) * 7 + (Math.random() - 0.5) * 3,
@@ -216,7 +218,7 @@
   }
 
   function stageOf(plot) {
-    const ratio = plot.growth / MF.game.cropById[plot.crop].time;
+    const ratio = plot.growth / MF.game.cropTime(plot.crop);
     if (ratio >= 1) return 3;
     if (ratio >= 0.45) return 2;
     if (ratio >= 0.12) return 1;
@@ -230,6 +232,7 @@
         const plot = s.plots[row * C.field.cols + col];
         const tile = plot.kind === 'grass' ? S.tiles.grass : plot.wet > 0 ? S.tiles.wet : S.tiles.soil;
         ctx.drawImage(tile, C.field.x + col * C.tile, C.field.y + row * C.tile);
+        if (plot.humus) ctx.drawImage(S.humus, C.field.x + col * C.tile, C.field.y + row * C.tile);
       }
     }
   }
@@ -317,20 +320,25 @@
       for (let col = 0; col < size[0]; col++) {
         const i = row * C.field.cols + col;
         const plot = s.plots[i];
-        if (plot.kind !== 'crop') continue;
         const x = C.field.x + col * C.tile;
         const y = C.field.y + row * C.tile;
+        if (plot.kind === 'rot') {
+          items.push({ y: y + 14, draw: function () { ctx.drawImage(S.rot, x - 1, y - 8); } });
+          continue;
+        }
+        if (plot.kind !== 'crop') continue;
         items.push({
           y: y + 14,
           draw: function () {
             const stage = stageOf(plot);
             const sway = stage === 3 && Math.sin(clock * 3 + i * 1.7) > 0.7 ? -1 : 0;
-            ctx.drawImage(S.plants[plot.crop][stage], x - 1, y - 8 + sway);
+            const over = stage === 3 && MF.game.ripeState(plot) === 'overripe';
+            ctx.drawImage(over ? S.overripe[plot.crop] : S.plants[plot.crop][stage], x - 1, y - 8 + sway);
             if (stage < 3 && plot.wet <= 0 && Math.sin(clock * 5) > -0.4) {
               ctx.drawImage(S.miniDrop, x + 10, y - 3 + Math.round(Math.sin(clock * 4 + i)));
             }
             if (plot.pollen) flower(ctx, x + 3, y + 2, '#f29bb5');
-            if (stage === 3 && Math.random() < 0.01) R.burst(x + 8, y + 2, ['#fff7e6', '#f7d04a'], 1);
+            if (stage === 3 && !over && Math.random() < 0.01) R.burst(x + 8, y + 2, ['#fff7e6', '#f7d04a'], 1);
           }
         });
       }
@@ -380,16 +388,57 @@
           const set = S.chickens[ch.look][ch.left ? 'left' : 'right'];
           const frame = ch.moving ? Math.floor(ch.step) % 2 : 0;
           shadow(ch.x, Math.round(ch.y), 8);
-          ctx.drawImage(set[frame], Math.round(ch.x) - 5, Math.round(ch.y) - 9);
+          ctx.drawImage(set[frame], Math.round(ch.x) - 5, Math.round(ch.y) - 9 + (ch.sitting ? 1 : 0));
+          if (ch.sitting) drawNest(Math.round(ch.x), Math.round(ch.y));
         }
       });
     });
+    const real = MF.game.isReal();
+    const spoilAt = C.real.eggSpoil * (1 - C.real.spoilShow);
     s.eggs.forEach(function (egg) {
       items.push({
         y: egg.y - 1,
-        draw: function () { ctx.drawImage(S.egg, egg.x - 3, egg.y - 6); }
+        draw: function () { ctx.drawImage(real && egg.age >= spoilAt ? S.eggBad : S.egg, egg.x - 3, egg.y - 6); }
       });
     });
+    if (real) realPenItems(s, items);
+  }
+
+  function drawNest(x, y) {
+    rect(ctx, '#7d4e24', x - 6, y - 2, 12, 3);
+    rect(ctx, '#c8914f', x - 5, y - 2, 10, 1);
+    rect(ctx, '#e3c35a', x - 4, y - 1, 2, 1);
+    rect(ctx, '#e3c35a', x + 1, y - 1, 3, 1);
+  }
+
+  function realPenItems(s, items) {
+    const spot = C.real.feeder;
+    items.push({
+      y: spot.y,
+      draw: function () {
+        shadow(spot.x, spot.y, 12);
+        ctx.drawImage(S.feeder[s.feeder > 0 ? 1 : 0], spot.x - 7, spot.y - 8);
+      }
+    });
+    s.chicks.forEach(function (chick) {
+      items.push({
+        y: chick.y,
+        draw: function () {
+          shadow(chick.x, Math.round(chick.y), 5);
+          ctx.drawImage(S.chick[chick.left ? 'left' : 'right'], Math.round(chick.x) - 3, Math.round(chick.y) - 6);
+        }
+      });
+    });
+  }
+
+  function groundApple(apple) {
+    const x = apple.x - 1;
+    const y = apple.y - 2;
+    const rotten = apple.age >= C.real.appleGround * (1 - C.real.spoilShow);
+    rect(ctx, '#3b2a22', x - 1, y, 5, 3);
+    rect(ctx, '#3b2a22', x, y - 1, 3, 5);
+    rect(ctx, rotten ? '#6e4a2c' : '#d9483b', x, y, 3, 3);
+    rect(ctx, rotten ? '#8a9a6a' : '#fff7e6', x, y, 1, 1);
   }
 
   function treeItems(s, items) {
@@ -418,6 +467,9 @@
             rect(ctx, '#fff7e6', ax, ay, 1, 1);
           }
         }
+      });
+      (tree.ground || []).forEach(function (apple) {
+        items.push({ y: apple.y, draw: function () { groundApple(apple); } });
       });
     });
   }
@@ -621,7 +673,7 @@
   }
 
   R.darkness = function () {
-    const phase = (MF.game.state.time % C.dayLength) / C.dayLength;
+    const phase = (MF.game.state.time % MF.game.dayLength()) / MF.game.dayLength();
     if (phase < 0.62) return 0;
     if (phase < 0.72) return (phase - 0.62) / 0.1;
     if (phase < 0.92) return 1;

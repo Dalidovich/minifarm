@@ -1,6 +1,9 @@
 (function () {
   const C = MF.config;
   const KEY = 'minifarm.save.v1';
+  const REAL_KEY = 'minifarm.save.real.v1';
+  const MODE_KEY = 'minifarm.mode';
+  const R = C.real;
   const MAX_LEVEL = C.levelXp.length + 1;
   const FINAL_TUTORIAL_STEP = 6;
 
@@ -13,8 +16,21 @@
 
   const G = (MF.game = {
     state: null, chickens: [], ducks: [], ducklings: [], wish: null, cat: null, bees: [], fireflies: [], hatFlight: 0, farmer: null, workers: [], queue: [],
-    cropById: cropById, upById: upById, maxLevel: MAX_LEVEL
+    cropById: cropById, upById: upById, maxLevel: MAX_LEVEL,
+    mode: 'normal', catching: false, away: null, pendingAway: 0
   });
+
+  function isReal() { return G.mode === 'real'; }
+  function slotKey() { return isReal() ? REAL_KEY : KEY; }
+  function dayLength() { return isReal() ? C.dayLength * R.dayMul : C.dayLength; }
+  function rentLength() { return isReal() ? C.rentLength * R.dayMul : C.rentLength; }
+  function rainScale() { return isReal() ? R.rainMul : 1; }
+  function cropTime(id) { return isReal() ? cropById[id].time * R.cropTimeMul : cropById[id].time; }
+  function sellOf(item) { return isReal() ? item.sell * R.priceMul : item.sell; }
+  function xpOf(item) { return isReal() ? item.xp * R.xpMul : item.xp; }
+  function note(key, n) {
+    if (G.away) G.away[key] += n;
+  }
 
   let saveTimer = 0;
   let fireflyIn = 0;
@@ -28,7 +44,7 @@
 
   const CELL = C.walk.cell;
   const QUEUE_LIMIT = 80;
-  const TOOL_BY_ACTION = { till: 'hoe', plant: 'seed', water: 'can', harvest: 'grab', uproot: 'shovel' };
+  const TOOL_BY_ACTION = { till: 'hoe', plant: 'seed', water: 'can', harvest: 'grab', uproot: 'shovel', clear: 'hoe' };
   const SHOVEL = 'shovel';
   const PRODUCT_SOURCE = { egg: 'coop', apple: 'trees' };
   const HAMMOCK_REFUND = [0, 400, 2900];
@@ -59,7 +75,7 @@
     for (let i = 0; i < C.field.cols * C.field.rows; i++) plots.push({ kind: 'grass', crop: null, growth: 0, wet: 0 });
     const up = {};
     C.upgrades.forEach(function (u) { up[u.id] = 0; });
-    return {
+    const state = {
       version: 1,
       coins: C.startCoins,
       xp: 0,
@@ -93,11 +109,14 @@
       completed: false,
       settings: defaultSettings()
     };
+    if (!isReal()) return state;
+    state.rainIn *= R.rainMul;
+    return Object.assign(state, { feeder: R.feederMax, extraHens: 0, nests: [], chicks: [] });
   }
 
   function ownedLevel(id) { return G.state.up[id] - (G.state.rent[id] ? 1 : 0); }
   function fieldSize() { return C.field.tiers[G.state.up.field]; }
-  function wetDuration() { return C.wetDuration[G.state.up.can]; }
+  function wetDuration() { return (isReal() ? R.wetDuration : C.wetDuration)[G.state.up.can]; }
   function canCapacity() { return C.canCapacity[G.state.up.can]; }
   function hasRelic(id) { return G.state.relics.indexOf(id) >= 0; }
   function setRelics(id) { return C.relics.filter(function (r) { return r.set === id; }); }
@@ -113,16 +132,18 @@
     return total;
   }
   function growSpeed(crop) { return (1 + C.fertBonus * G.state.up.fert) * (1 + perk('grow', crop)); }
-  function dayIndex() { return Math.floor(G.state.time / C.dayLength); }
+  function humusBoost(plot) { return plot && plot.humus ? 1 + R.humusGrow : 1; }
+  function dayIndex() { return Math.floor(G.state.time / dayLength()); }
   function isNight() {
-    const phase = (G.state.time % C.dayLength) / C.dayLength;
+    const phase = (G.state.time % dayLength()) / dayLength();
     return phase >= C.night[0] && phase < C.night[1];
   }
   function nightBoost() {
     if (!G.state.up.lanterns) return 1;
     return isNight() ? C.nightGrow : 1;
   }
-  function growDuration(amount, crop, from) {
+  function growDuration(amount, crop, from, plot) {
+    if (isReal()) return realGrowDuration(amount, crop, from, plot);
     const base = growSpeed(crop);
     if (!G.state.up.lanterns) return amount / base;
     let time = from;
@@ -133,6 +154,26 @@
       const edge = night ? C.night[1] : phase < C.night[0] ? C.night[0] : 1 + C.night[0];
       const speed = base * (night ? C.nightGrow : 1);
       const step = Math.min((edge - phase) * C.dayLength + 0.001, left / speed);
+      time += step;
+      left -= step * speed;
+    }
+    return time - from;
+  }
+  function realGrowDuration(amount, crop, from, plot) {
+    const s = G.state;
+    const base = growSpeed(crop) * humusBoost(plot);
+    const day = dayLength();
+    const wetUntil = !plot || s.up.sprinkler ? Infinity : from + (s.rain > 0 ? s.rain + wetDuration() : plot.wet);
+    let time = from;
+    let left = amount;
+    while (left > 0.001) {
+      const phase = (time % day) / day;
+      const night = !!s.up.lanterns && phase >= C.night[0] && phase < C.night[1];
+      const edge = night ? C.night[1] : phase < C.night[0] ? C.night[0] : 1 + C.night[0];
+      const nightEdge = s.up.lanterns ? time + (edge - phase) * day + 0.001 : Infinity;
+      const wet = time < wetUntil;
+      const speed = base * (night ? C.nightGrow : 1) * (wet ? 1 : R.dryGrow);
+      const step = Math.min(nightEdge - time, wet ? wetUntil - time : Infinity, left / speed);
       time += step;
       left -= step * speed;
     }
@@ -149,7 +190,7 @@
     return poster && poster.day === day ? poster.group : null;
   }
   function priceFor(item, daily) {
-    return Math.round(item.sell * C.houseBonus[G.state.up.house] * (1 + perk('price')) * (daily ? dailyBonus() : 1));
+    return Math.round(sellOf(item) * C.houseBonus[G.state.up.house] * (1 + perk('price')) * (daily ? dailyBonus() : 1));
   }
   function priceOf(item) { return priceFor(item, isDaily(item.id)); }
   function itemInfo(id) { return cropById[id] || C.products[id]; }
@@ -227,7 +268,8 @@
   function plotAction(plot) {
     if (plot.kind === 'grass') return 'till';
     if (plot.kind === 'soil') return 'plant';
-    if (plot.growth >= cropById[plot.crop].time) return 'harvest';
+    if (plot.kind === 'rot') return 'clear';
+    if (plot.growth >= cropTime(plot.crop)) return 'harvest';
     if (!G.state.up.sprinkler && plot.wet < wetDuration() * 0.5) return 'water';
     return null;
   }
@@ -237,8 +279,23 @@
   function playerAction(plot, dig) {
     if (!dig) return plotAction(plot);
     if (plot.kind === 'soil') return null;
-    if (plot.kind === 'crop' && plot.growth < cropById[plot.crop].time) return 'uproot';
+    if (plot.kind === 'crop' && plot.growth < cropTime(plot.crop)) return 'uproot';
     return plotAction(plot);
+  }
+
+  function ripeState(plot) {
+    if (plot.kind === 'rot') return 'rot';
+    if (plot.kind !== 'crop') return null;
+    const time = cropTime(plot.crop);
+    if (plot.growth < time) return 'growing';
+    if (!isReal()) return 'ripe';
+    return (plot.age || 0) < time * R.ripeWindow ? 'ripe' : 'overripe';
+  }
+
+  function ripeLeft(plot) {
+    const time = cropTime(plot.crop);
+    const end = ripeState(plot) === 'ripe' ? R.ripeWindow : R.ripeWindow + R.overripeWindow;
+    return Math.max(0, time * end - (plot.age || 0));
   }
 
   function warn(key, x, y) {
@@ -317,8 +374,8 @@
       item: item,
       need: need,
       have: 0,
-      coins: Math.round(need * info.sell * 0.6 * C.orderBonus[s.up.market] * (1 + perk('orders'))),
-      xp: Math.max(1, Math.round(need * info.xp * 0.6))
+      coins: Math.round(need * sellOf(info) * 0.6 * C.orderBonus[s.up.market] * (1 + perk('orders'))),
+      xp: Math.max(1, Math.round(need * xpOf(info) * 0.6))
     };
   }
 
@@ -382,6 +439,11 @@
       progressOrders(id, spilled);
     }
     return spilled * price;
+  }
+
+  function sellCheap(id, count, rate) {
+    progressOrders(id, count);
+    return Math.round(count * priceOf(itemInfo(id)) * rate);
   }
 
   function showHaul(kept, coins, x, y) {
@@ -515,6 +577,19 @@
     return dx * dx + dy * dy <= 1;
   }
 
+  function probeReal(x, y) {
+    const s = G.state;
+    for (let i = 0; i < s.trees.length; i++) {
+      const ground = s.trees[i].ground;
+      for (let j = ground.length - 1; j >= 0; j--) {
+        if (Math.abs(x - ground[j].x) <= 3 && Math.abs(y - (ground[j].y - 1)) <= 3) return { type: 'fallen', tree: i, index: j };
+      }
+    }
+    const spot = R.feeder;
+    if (s.up.coop > 0 && Math.abs(x - spot.x) <= 7 && y >= spot.y - 9 && y <= spot.y + 1) return { type: 'feeder' };
+    return null;
+  }
+
   G.probe = function (x, y) {
     const s = G.state;
     for (let i = G.fireflies.length - 1; i >= 0; i--) {
@@ -524,6 +599,10 @@
     for (let i = s.eggs.length - 1; i >= 0; i--) {
       const e = s.eggs[i];
       if (Math.abs(x - e.x) <= 5 && Math.abs(y - (e.y - 3)) <= 6) return { type: 'egg', index: i };
+    }
+    if (isReal()) {
+      const real = probeReal(x, y);
+      if (real) return real;
     }
     if (s.gift && Math.abs(x - C.catGift.spot.x) <= 7 && Math.abs(y - (C.catGift.spot.y - 5)) <= 7) return { type: 'gift' };
     if (s.hat && Math.abs(x - s.hat.x) <= 7 && Math.abs(y - (s.hat.y - 3)) <= 5) return { type: 'hat' };
@@ -589,6 +668,7 @@
         plot.kind = 'crop';
         plot.crop = crop.id;
         plot.growth = 0;
+        delete plot.age;
         MF.render.burst(pos.x + 8, pos.y + 10, ['#f2e2b0', '#9a6b3f'], 3);
       } else if (p.action === 'water') {
         if (!hand) {
@@ -603,18 +683,31 @@
         plot.crop = null;
         plot.growth = 0;
         plot.pollen = false;
+        delete plot.humus;
         s.stats.uprooted++;
         MF.render.burst(pos.x + 8, pos.y + 8, ['#9a6b3f', '#7dbd57', '#4f9a3f'], 8);
+      } else if (p.action === 'clear') {
+        plot.kind = 'soil';
+        plot.crop = null;
+        plot.growth = 0;
+        plot.humus = true;
+        delete plot.rotT;
+        MF.render.burst(pos.x + 8, pos.y + 8, ['#5c3a22', '#7d4e24', '#8a9a6a'], 8);
       } else if (p.action === 'harvest') {
         const crop = cropById[plot.crop];
         const golden = Math.random() < C.luckChance[s.up.clover] + perk('luck');
         const count = plot.pollen ? C.bees.bonus : 1;
-        gained += bank(crop.id, count) + (golden ? priceOf(crop) * count * (C.luckBonus - 1) : 0);
-        addXp(crop.xp);
+        const rate = ripeState(plot) === 'overripe' ? R.overripePrice : 1;
+        const sale = rate < 1 ? sellCheap(crop.id, count, rate) : bank(crop.id, count);
+        gained += sale + (golden ? priceOf(crop) * count * rate * (C.luckBonus - 1) : 0);
+        addXp(xpOf(crop));
         plot.kind = 'soil';
         plot.crop = null;
         plot.growth = 0;
         plot.pollen = false;
+        delete plot.humus;
+        delete plot.age;
+        note('harvested', 1);
         countItem(crop.id, count);
         if (golden) s.stats.golden++;
         if (count > 1) s.stats.pollinated++;
@@ -668,13 +761,92 @@
     const s = G.state;
     const egg = s.eggs.splice(index, 1)[0];
     haul('egg', 1, egg.x, egg.y - 8);
-    addXp(C.products.egg.xp);
+    addXp(xpOf(C.products.egg));
     countItem('egg', 1);
     MF.render.burst(egg.x, egg.y - 3, ['#fff7e6', '#f7d04a'], 5);
     MF.audio.play('egg');
   }
 
+  function appleGrowTime() {
+    return R.appleGrow / C.shearsSpeed[G.state.up.shears] / (1 + perk('apples'));
+  }
+
+  function freshTree() {
+    if (!isReal()) return { apples: 0, t: C.appleInterval };
+    return { apples: 0, t: appleGrowTime(), hang: 0, ground: [], bonus: 0 };
+  }
+
+  function treeHasFruit(tree) {
+    return tree.apples > 0 || (isReal() && tree.ground.length > 0);
+  }
+
+  function sellFallen(count, x, y) {
+    const coins = sellCheap('apple', count, R.groundPrice);
+    earn(coins, x, y);
+    addXp(xpOf(C.products.apple) * count);
+    countItem('apple', count);
+    note('apples', count);
+  }
+
+  function pickRealApples(index) {
+    const tree = G.state.trees[index];
+    const spot = C.treeSpots[index];
+    const count = tree.apples;
+    const fallen = tree.ground.length;
+    if (!count && !fallen) return;
+    let coins = 0;
+    if (count) {
+      tree.apples = 0;
+      tree.bonus = 0;
+      tree.t = appleGrowTime();
+      coins += haul('apple', count, spot[0], spot[1] - 40);
+      addXp(xpOf(C.products.apple) * count);
+      countItem('apple', count);
+      note('apples', count);
+    }
+    if (fallen) {
+      tree.ground = [];
+      sellFallen(fallen, spot[0], spot[1] - (count ? 24 : 12));
+    }
+    MF.render.burst(spot[0], spot[1] - 24, ['#d9483b', '#a4de6a', '#fff7e6'], 10);
+    MF.audio.play('harvest');
+    if (coins || fallen) MF.audio.play('coin');
+  }
+
+  function findFallen(apple) {
+    const trees = G.state.trees;
+    for (let i = 0; i < trees.length; i++) {
+      if (trees[i].ground && trees[i].ground.indexOf(apple) >= 0) return i;
+    }
+    return -1;
+  }
+
+  function collectFallen(apple) {
+    const index = findFallen(apple);
+    if (index < 0) return;
+    const ground = G.state.trees[index].ground;
+    ground.splice(ground.indexOf(apple), 1);
+    sellFallen(1, apple.x, apple.y - 8);
+    MF.render.burst(apple.x, apple.y - 2, ['#d9483b', '#fff7e6'], 5);
+    MF.audio.play('egg');
+  }
+
+  function feederLow() { return G.state.feeder < R.feederMax * R.feederLow; }
+
+  function refillFeeder() {
+    const s = G.state;
+    const spot = R.feeder;
+    if (s.feeder >= R.feederMax) {
+      MF.ui.float(spot.x, spot.y - 10, MF.t('msg.full'), 'info');
+      return;
+    }
+    s.feeder = R.feederMax;
+    MF.render.burst(spot.x, spot.y - 4, ['#f7d04a', '#d6a021', '#fff7e6'], 8);
+    MF.audio.play('plant');
+  }
+
   function pickApples(index) {
+    if (isReal()) return pickRealApples(index);
     const s = G.state;
     const tree = s.trees[index];
     const spot = C.treeSpots[index];
@@ -682,7 +854,7 @@
     const count = tree.apples;
     tree.apples = 0;
     const coins = haul('apple', count, spot[0], spot[1] - 40);
-    addXp(C.products.apple.xp * count);
+    addXp(xpOf(C.products.apple) * count);
     countItem('apple', count);
     MF.render.burst(spot[0], spot[1] - 24, ['#d9483b', '#a4de6a', '#fff7e6'], 10);
     MF.audio.play('harvest');
@@ -1026,6 +1198,11 @@
       const x = Math.max(C.pen.x + 10, Math.min(C.pen.x + C.pen.w - 10, task.egg.x + side));
       return { x: x, y: task.egg.y, dir: x < task.egg.x ? 'right' : 'left' };
     }
+    if (task.type === 'fallen') {
+      const left = f.x < task.apple.x;
+      return { x: task.apple.x + (left ? -7 : 7), y: task.apple.y + 1, dir: left ? 'right' : 'left' };
+    }
+    if (task.type === 'feeder') return { x: R.feeder.x - 9, y: R.feeder.y + 2, dir: 'right' };
     return { x: task.x, y: task.y, dir: null };
   }
 
@@ -1033,7 +1210,9 @@
     const s = G.state;
     if (task.type === 'plot') return playerAction(s.plots[task.index], task.dig) !== null;
     if (task.type === 'egg') return s.eggs.indexOf(task.egg) >= 0;
-    if (task.type === 'tree') return s.trees[task.index].apples > 0;
+    if (task.type === 'tree') return treeHasFruit(s.trees[task.index]);
+    if (task.type === 'fallen') return findFallen(task.apple) >= 0;
+    if (task.type === 'feeder') return s.feeder < R.feederMax;
     if (task.type === 'gift') return !!s.gift;
     if (task.type === 'pond') return !s.pond.find;
     return true;
@@ -1079,7 +1258,7 @@
       }
       f.tool = TOOL_BY_ACTION[f.action];
     }
-    if (task.type === 'egg' || task.type === 'gift') f.tool = 'grab';
+    if (task.type === 'egg' || task.type === 'gift' || task.type === 'fallen' || task.type === 'feeder') f.tool = 'grab';
     f.state = 'act';
     f.actT = 0;
     f.hit = false;
@@ -1094,6 +1273,8 @@
     else if (task.type === 'tree') pickApples(task.index);
     else if (task.type === 'gift') collectGift();
     else if (task.type === 'pond') tossCoin();
+    else if (task.type === 'fallen') collectFallen(task.apple);
+    else if (task.type === 'feeder') refillFeeder();
     else if (task.type === 'egg') {
       const at = G.state.eggs.indexOf(task.egg);
       if (at >= 0) collectEgg(at);
@@ -1180,7 +1361,15 @@
 
   function workerTool(task) {
     if (task.type === 'plot') return TOOL_BY_ACTION[plotAction(G.state.plots[task.index])];
-    return task.type === 'egg' ? 'grab' : null;
+    return task.type === 'egg' || task.type === 'fallen' || task.type === 'feeder' ? 'grab' : null;
+  }
+
+  function fallenTasks() {
+    const tasks = [];
+    G.state.trees.forEach(function (tree) {
+      tree.ground.forEach(function (apple) { tasks.push({ type: 'fallen', apple: apple, x: apple.x, y: apple.y }); });
+    });
+    return tasks;
   }
 
   function workerTasks(w) {
@@ -1188,13 +1377,14 @@
     if (w.hand) return handTasks(w.hand);
     if (w.stroll) return [];
     if (w.id === 'henhand') {
+      if (isReal() && feederLow()) return [{ type: 'feeder', x: R.feeder.x, y: R.feeder.y }];
       return s.eggs.map(function (egg) { return { type: 'egg', egg: egg, x: egg.x, y: egg.y }; });
     }
     const tasks = [];
     s.trees.forEach(function (tree, i) {
       if (tree.apples) tasks.push({ type: 'tree', index: i, x: C.treeSpots[i][0], y: C.treeSpots[i][1] });
     });
-    return tasks;
+    return isReal() && !tasks.length ? fallenTasks() : tasks;
   }
 
   function nearestTask(w) {
@@ -1235,6 +1425,8 @@
     if (task.type === 'plot') {
       applyPlots({ index: task.index, action: plotAction(G.state.plots[task.index]), targets: [task.index] }, new Set(), w.hand);
     } else if (task.type === 'tree') pickApples(task.index);
+    else if (task.type === 'fallen') collectFallen(task.apple);
+    else if (task.type === 'feeder') refillFeeder();
     else collectEgg(G.state.eggs.indexOf(task.egg));
   }
 
@@ -1301,6 +1493,11 @@
       if (!G.queue.some(function (task) { return task.egg === egg; })) enqueue({ type: 'egg', egg: egg });
       return;
     }
+    if (p.type === 'fallen') {
+      const apple = s.trees[p.tree].ground[p.index];
+      if (!G.queue.some(function (task) { return task.apple === apple; })) enqueue({ type: 'fallen', apple: apple });
+      return;
+    }
     if (dragging) return;
     if (p.type === 'firefly') return catchFirefly(p.index);
     if (p.type === 'hat') return returnHat();
@@ -1321,7 +1518,10 @@
       if (s.water >= canCapacity()) MF.ui.float(C.well.x + 12, C.well.y, MF.t('msg.full'), 'info');
       else if (!queued('well')) enqueue({ type: 'well' });
     } else if (p.type === 'tree') {
-      if (s.trees[p.index].apples && !queued('tree', p.index)) enqueue({ type: 'tree', index: p.index });
+      if (treeHasFruit(s.trees[p.index]) && !queued('tree', p.index)) enqueue({ type: 'tree', index: p.index });
+    } else if (p.type === 'feeder') {
+      if (s.feeder >= R.feederMax) MF.ui.float(R.feeder.x, R.feeder.y - 10, MF.t('msg.full'), 'info');
+      else if (!queued('feeder')) enqueue({ type: 'feeder' });
     } else if (p.type === 'house' && !queued('house')) enqueue({ type: 'house' });
   };
 
@@ -1358,7 +1558,7 @@
     else {
       s.up[id]++;
       if (id === 'can') s.water = canCapacity();
-      if (id === 'trees') s.trees.push({ apples: 0, t: C.appleInterval });
+      if (id === 'trees') s.trees.push(freshTree());
       if (id === 'hands') s.hands.push(freshHire());
       if (id === 'barn' && s.up.barn === 1) {
         fitOrders();
@@ -1417,7 +1617,7 @@
     }
     spend(G.rentCost(id));
     s.up[id]++;
-    s.rent[id] = s.time + C.rentLength;
+    s.rent[id] = s.time + rentLength();
     if (id === 'hands') s.hands.push(Object.assign(freshHire(), { rented: true }));
     refreshFarm();
     MF.audio.play('buy');
@@ -1521,24 +1721,24 @@
     let time = from;
     let harvests = 0;
     let profit = 0;
-    let grow = growDuration(crop.time, crop.id, time);
+    let grow = growDuration(cropTime(crop.id), crop.id, time);
     while (time + crewCycle(crew, grow) <= end) {
       profit += harvestValue(crop, daily, grow) - seed;
       harvests++;
       time += crewCycle(crew, grow);
-      grow = growDuration(crop.time, crop.id, time);
+      grow = growDuration(cropTime(crop.id), crop.id, time);
     }
     profit += Math.min(1, (end - time) / grow) * (harvestValue(crop, false, grow) - seed);
     return { count: harvests * crew.cells, profit: profit * crew.cells };
   }
 
   function auditRows(day) {
-    const from = Math.max(G.state.time, day * C.dayLength);
-    const end = (day + 1) * C.dayLength;
+    const from = Math.max(G.state.time, day * dayLength());
+    const end = (day + 1) * dayLength();
     const daily = auditCrop(day);
     const team = crews();
     return openCrops().map(function (crop) {
-      const row = { crop: crop.id, daily: crop.id === daily, grow: growDuration(crop.time, crop.id, from), count: 0, profit: 0 };
+      const row = { crop: crop.id, daily: crop.id === daily, grow: growDuration(cropTime(crop.id), crop.id, from), count: 0, profit: 0 };
       team.forEach(function (crew) {
         const part = auditCrew(crew, crop, row.daily, from, end);
         row.count += part.count;
@@ -1676,8 +1876,8 @@
   };
 
   G.ripening = function (plot) {
-    const left = growDuration(cropById[plot.crop].time - plot.growth, plot.crop, G.state.time);
-    return { at: G.state.time + left, watered: !!G.state.up.sprinkler || plot.wet >= left };
+    const left = growDuration(cropTime(plot.crop) - plot.growth, plot.crop, G.state.time, plot);
+    return { at: G.state.time + left, watered: isReal() || !!G.state.up.sprinkler || plot.wet >= left };
   };
 
   G.perkText = function (item) {
@@ -1697,7 +1897,7 @@
     if (s.tut === 1) return 'hint.plant';
     if (s.tut === 2) return 'hint.water';
     if (s.tut === 3) {
-      const ripe = s.plots.some(function (p) { return p.kind === 'crop' && p.growth >= cropById[p.crop].time; });
+      const ripe = s.plots.some(function (p) { return p.kind === 'crop' && p.growth >= cropTime(p.crop); });
       return ripe ? 'hint.harvest' : 'hint.wait';
     }
     if (s.tut === 4) return 'hint.drag';
@@ -1723,11 +1923,13 @@
 
   function syncAnimals() {
     const s = G.state;
-    const wanted = s.up.coop > 0 ? s.up.coop + 1 : 0;
+    const wanted = s.up.coop > 0 ? s.up.coop + 1 + (isReal() ? s.extraHens : 0) : 0;
+    const lay = isReal() ? R.eggInterval : C.eggInterval;
     while (G.chickens.length < wanted) {
-      G.chickens.push(walker(penPoint(), { eggT: rand(C.eggInterval * 0.4, C.eggInterval), look: G.chickens.length % 2 }));
+      G.chickens.push(walker(penPoint(), { eggT: rand(lay * 0.4, lay), look: G.chickens.length % 2 }));
     }
     G.chickens.length = wanted;
+    if (isReal()) seatHens();
     const ducks = s.up.ducks ? 2 : 0;
     while (G.ducks.length < ducks) G.ducks.push(walker(duckPoint(), { look: G.ducks.length % 2 }));
     G.ducks.length = ducks;
@@ -1745,6 +1947,15 @@
     G.workers = C.workers.filter(function (cfg) { return s.up[cfg.id]; }).map(function (cfg) {
       return G.workers.filter(function (w) { return w.id === cfg.id; })[0] || freshWorker(cfg);
     }).concat(hands);
+  }
+
+  function seatHens() {
+    G.state.nests.forEach(function (nest) {
+      if (G.chickens.some(function (ch) { return ch.sitting === nest; })) return;
+      const hen = G.chickens.filter(function (ch) { return !ch.sitting; })[0];
+      if (!hen) return;
+      Object.assign(hen, { sitting: nest, x: nest.x, y: nest.y, tx: nest.x, ty: nest.y, moving: false });
+    });
   }
 
   function beeSpot() {
@@ -1770,7 +1981,7 @@
       for (let col = 0; col < size[0]; col++) {
         const i = row * C.field.cols + col;
         const plot = s.plots[i];
-        if (plot.kind !== 'crop' || plot.pollen || plot.growth >= cropById[plot.crop].time) continue;
+        if (plot.kind !== 'crop' || plot.pollen || plot.growth >= cropTime(plot.crop)) continue;
         if (!G.bees.some(function (bee) { return bee.plot === i; })) open.push(i);
       }
     }
@@ -1918,8 +2129,8 @@
     s.rainIn -= dt;
     if (before > C.hat.warn && s.rainIn <= C.hat.warn) blowHat();
     if (s.rainIn <= 0) {
-      s.rain = rand(35, 60);
-      s.rainIn = rand(300, 700);
+      s.rain = rand(35, 60) * rainScale();
+      s.rainIn = rand(300, 700) * rainScale();
       MF.ui.toast(MF.t('toast.rain'), 'drop');
     }
   }
@@ -1945,7 +2156,7 @@
   function updateManager() {
     const s = G.state;
     if (!s.up.manager || !s.daily) return;
-    const slot = Math.floor(s.time * C.managerRunsPerDay[s.up.manager] / C.dayLength);
+    const slot = Math.floor(s.time * C.managerRunsPerDay[s.up.manager] / dayLength());
     if (s.managerSlot === slot) return;
     s.managerSlot = slot;
     runManager();
@@ -1954,7 +2165,7 @@
   function updateInsider() {
     const s = G.state;
     if (!s.up.insider || !s.daily || s.daily.next) return;
-    if ((s.time % C.dayLength) / C.dayLength < C.insiderPhase) return;
+    if ((s.time % dayLength()) / dayLength() < C.insiderPhase) return;
     const next = pickDaily(s.daily.crop, posterGroup(dayIndex() + 1));
     if (!next) return;
     s.daily.next = next;
@@ -1962,6 +2173,7 @@
   }
 
   function updatePlots(dt) {
+    if (isReal()) return updateRealPlots(dt);
     const s = G.state;
     const size = fieldSize();
     const duration = wetDuration();
@@ -1997,10 +2209,168 @@
     }
   }
 
+  function updateRealPlots(dt) {
+    const s = G.state;
+    const size = fieldSize();
+    const duration = wetDuration();
+    const night = nightBoost();
+    const soaked = s.up.sprinkler || s.rain > 0;
+    for (let row = 0; row < size[1]; row++) {
+      for (let col = 0; col < size[0]; col++) {
+        const i = row * C.field.cols + col;
+        const plot = s.plots[i];
+        if (soaked && plot.kind !== 'grass') plot.wet = duration;
+        if (plot.kind === 'crop') growRealCrop(plot, i, dt, soaked, night);
+        else if (plot.kind === 'rot') spreadRot(plot, i, dt);
+        if (!soaked) plot.wet = Math.max(0, plot.wet - dt);
+      }
+    }
+  }
+
+  function growRealCrop(plot, i, dt, soaked, night) {
+    const time = cropTime(plot.crop);
+    if (plot.growth < time) {
+      const wet = soaked ? dt : Math.min(dt, plot.wet);
+      plot.growth += (wet + (dt - wet) * R.dryGrow) * growSpeed(plot.crop) * night * humusBoost(plot);
+      if (plot.growth >= time) {
+        plot.growth = time;
+        plot.age = 0;
+        ripened(i);
+      }
+      return;
+    }
+    plot.age = (plot.age || 0) + dt;
+    if (plot.age >= time * (R.ripeWindow + R.overripeWindow)) rotPlot(i, 'rotted');
+  }
+
+  function rotPlot(i, counter) {
+    const plot = G.state.plots[i];
+    const pos = plotPos(i);
+    plot.kind = 'rot';
+    plot.pollen = false;
+    plot.rotT = R.rotSpread;
+    delete plot.humus;
+    delete plot.age;
+    note(counter, 1);
+    MF.render.burst(pos.x + 8, pos.y + 6, ['#5c3a22', '#8a9a6a'], 5);
+  }
+
+  function neighbours(i) {
+    const col = i % C.field.cols;
+    const row = Math.floor(i / C.field.cols);
+    return [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(function (d) {
+      return isUnlocked(col + d[0], row + d[1]);
+    }).map(function (d) { return (row + d[1]) * C.field.cols + col + d[0]; });
+  }
+
+  function spreadRot(plot, i, dt) {
+    plot.rotT = (plot.rotT === undefined ? R.rotSpread : plot.rotT) - dt;
+    if (plot.rotT > 0) return;
+    plot.rotT += R.rotSpread;
+    const ripe = neighbours(i).filter(function (j) {
+      const next = G.state.plots[j];
+      return next.kind === 'crop' && next.growth >= cropTime(next.crop);
+    });
+    if (ripe.length) rotPlot(pick(ripe), 'spread');
+  }
+
+  function canBrood() {
+    const s = G.state;
+    return s.extraHens + s.nests.length + s.chicks.length < R.broodMax;
+  }
+
+  function layReal(ch, dt) {
+    const s = G.state;
+    if (ch.sitting || s.feeder <= 0) return;
+    ch.eggT -= dt;
+    while (ch.eggT <= 0) {
+      ch.eggT += (R.eggInterval / C.feedSpeed[s.up.feed] / (1 + perk('eggs'))) * rand(0.85, 1.15);
+      if (canBrood() && Math.random() < R.broodChance) {
+        const nest = { x: Math.round(ch.x), y: Math.round(ch.y), t: R.brood };
+        s.nests.push(nest);
+        Object.assign(ch, { sitting: nest, tx: ch.x, ty: ch.y, moving: false });
+        return;
+      }
+      if (s.eggs.length < G.chickens.length * 2) {
+        s.eggs.push({ x: Math.round(ch.x), y: Math.round(ch.y), age: 0 });
+        note('eggs', 1);
+      }
+    }
+  }
+
+  function updateRealCoop(dt) {
+    const s = G.state;
+    if (G.chickens.length && s.feeder > 0) {
+      s.feeder = Math.max(0, s.feeder - dt);
+      if (s.feeder <= 0) note('feeder', 1);
+    }
+    s.eggs = s.eggs.filter(function (egg) {
+      egg.age = (egg.age || 0) + dt;
+      if (egg.age < R.eggSpoil) return true;
+      note('spoiled', 1);
+      return false;
+    });
+    s.nests.slice().forEach(function (nest) {
+      nest.t -= dt;
+      if (nest.t > 0) return;
+      s.nests.splice(s.nests.indexOf(nest), 1);
+      G.chickens.forEach(function (ch) { if (ch.sitting === nest) ch.sitting = null; });
+      s.chicks.push(walker(nest, { t: R.chick, pause: 1 }));
+    });
+    const step = Math.min(dt, 0.1);
+    s.chicks.slice().forEach(function (chick) {
+      chick.t -= dt;
+      if (chick.t > 0) return moveWalker(chick, step, 9, penPoint, 0.6, 3);
+      s.chicks.splice(s.chicks.indexOf(chick), 1);
+      s.extraHens++;
+      syncAnimals();
+      const hen = G.chickens[G.chickens.length - 1];
+      Object.assign(hen, { x: chick.x, y: chick.y, tx: chick.x, ty: chick.y });
+    });
+  }
+
+  function updateRealTree(tree, dt) {
+    if (tree.apples) {
+      tree.hang -= dt;
+      if (tree.hang <= 0) dropApples(tree);
+    } else {
+      tree.t -= dt * (1 + tree.bonus);
+      if (tree.t <= 0) {
+        tree.apples = C.maxApples;
+        tree.hang = R.appleHang;
+      }
+    }
+    tree.ground = tree.ground.filter(function (apple) {
+      apple.age += dt;
+      if (apple.age < R.appleGround) return true;
+      tree.bonus = Math.min(R.appleHumusMax, tree.bonus + R.appleHumus);
+      note('applesRotted', 1);
+      return false;
+    });
+  }
+
+  function dropApples(tree) {
+    const spot = C.treeSpots[G.state.trees.indexOf(tree)];
+    for (let a = 0; a < tree.apples; a++) {
+      const offset = R.groundSpots[tree.ground.length % R.groundSpots.length];
+      tree.ground.push({ x: spot[0] + offset[0], y: spot[1] + offset[1], age: 0 });
+    }
+    note('fallen', tree.apples);
+    tree.apples = 0;
+    tree.t = appleGrowTime();
+  }
+
   function updateAnimals(dt) {
     const s = G.state;
     const step = Math.min(dt, 0.1);
+    const real = isReal();
+    if (real) updateRealCoop(dt);
     G.chickens.forEach(function (ch) {
+      if (real) {
+        layReal(ch, dt);
+        if (!ch.sitting) moveWalker(ch, step, 12, penPoint, 0.8, 4);
+        return;
+      }
       ch.eggT -= dt;
       while (ch.eggT <= 0) {
         ch.eggT += (C.eggInterval / C.feedSpeed[s.up.feed] / (1 + perk('eggs'))) * rand(0.85, 1.15);
@@ -2015,6 +2385,7 @@
     G.bees.forEach(function (bee) { updateBee(bee, dt, awake); });
     updateFireflies(dt);
     s.trees.forEach(function (tree) {
+      if (real) return updateRealTree(tree, dt);
       tree.t -= dt;
       while (tree.t <= 0) {
         tree.t += C.appleInterval / C.shearsSpeed[s.up.shears] / (1 + perk('apples'));
@@ -2053,25 +2424,107 @@
       if (s.tutTimer > 25) s.tut = 5;
     }
     saveTimer += dt;
-    if (saveTimer > 5) {
+    if (saveTimer > 5 && !G.catching) {
       saveTimer = 0;
       G.save();
     }
   };
 
-  G.save = function () {
+  function freshAway() {
+    return {
+      time: 0, coins: 0, harvested: 0, rotted: 0, spread: 0, eggs: 0, spoiled: 0, apples: 0, fallen: 0, applesRotted: 0, feeder: 0
+    };
+  }
+
+  function stepUpdate(seconds) {
+    let left = seconds;
+    while (left > 1e-6) {
+      const dt = Math.min(R.catchStep, left);
+      G.update(dt);
+      left -= dt;
+    }
+  }
+
+  G.advance = function (seconds) {
+    const s = G.state;
+    const earned = s.stats.earned;
+    G.away = freshAway();
+    G.catching = true;
+    G.queue = [];
+    G.farmer = freshFarmer();
     try {
-      localStorage.setItem(KEY, JSON.stringify(G.state));
+      stepUpdate(seconds);
+    } finally {
+      G.catching = false;
+    }
+    const report = G.away;
+    G.away = null;
+    report.time = seconds;
+    report.coins = Math.round(s.stats.earned - earned);
+    G.save();
+    return report;
+  };
+
+  G.catchUp = function (seconds) {
+    const gap = Math.min(seconds, R.offlineMax);
+    if (gap < R.quietGap) {
+      stepUpdate(gap);
+      return null;
+    }
+    const report = G.advance(gap);
+    return gap >= R.summaryMin ? report : null;
+  };
+
+  G.resume = function () {
+    const gap = G.pendingAway;
+    G.pendingAway = 0;
+    if (!isReal() || gap <= 0) return null;
+    return G.catchUp(gap);
+  };
+
+  function readMode() {
+    try {
+      return localStorage.getItem(MODE_KEY) === 'real' ? 'real' : 'normal';
+    } catch (e) {
+      return 'normal';
+    }
+  }
+
+  function storeMode(mode) {
+    try {
+      localStorage.setItem(MODE_KEY, mode);
+    } catch (e) {
+      return false;
+    }
+    return true;
+  }
+
+  G.setMode = function (mode) {
+    if (mode === G.mode || (mode !== 'real' && mode !== 'normal')) return false;
+    const settings = G.state.settings;
+    G.save();
+    storeMode(mode);
+    G.load(mode);
+    G.state.settings = Object.assign(defaultSettings(), settings);
+    return true;
+  };
+
+  G.save = function () {
+    if (isReal()) G.state.savedAt = Date.now();
+    try {
+      localStorage.setItem(slotKey(), JSON.stringify(G.state));
     } catch (e) {
       return false;
     }
     return true;
   };
 
-  G.load = function () {
+  G.load = function (mode) {
+    G.mode = mode || readMode();
+    G.pendingAway = 0;
     let s = freshState();
     try {
-      const data = JSON.parse(localStorage.getItem(KEY));
+      const data = JSON.parse(localStorage.getItem(slotKey()));
       if (data && data.version === 1) {
         const base = freshState();
         s = Object.assign(base, data);
@@ -2082,7 +2535,8 @@
         s.stats = Object.assign(freshStats(), data.stats);
         s.coins += HAMMOCK_REFUND[s.up.hammock] || 0;
         delete s.up.hammock;
-        delete s.savedAt;
+        if (isReal()) G.pendingAway = Math.max(0, Math.min(R.offlineMax, (Date.now() - (s.savedAt || Date.now())) / 1000));
+        else delete s.savedAt;
       }
     } catch (e) {
       s = freshState();
@@ -2140,7 +2594,17 @@
   G.auditOpen = auditOpen;
   G.auditFor = auditFor;
   G.seedCost = seedCost;
-  G.growTime = function (crop) { return crop.time / growSpeed(crop.id); };
+  G.growTime = function (crop) { return cropTime(crop.id) / growSpeed(crop.id); };
+  G.isReal = isReal;
+  G.dayLength = dayLength;
+  G.rentLength = rentLength;
+  G.cropTime = cropTime;
+  G.ripeState = ripeState;
+  G.ripeLeft = ripeLeft;
+  G.rotLeft = function (plot) { return plot.rotT === undefined ? R.rotSpread : Math.max(0, plot.rotT); };
+  G.feederLow = feederLow;
+  G.treeHasFruit = treeHasFruit;
+  G.treeGrowLeft = function (tree) { return Math.max(0, tree.t) / (1 + tree.bonus); };
   G.itemInfo = itemInfo;
   G.hasPolicy = hasPolicy;
   G.managesGoods = managesGoods;

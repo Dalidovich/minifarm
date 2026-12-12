@@ -194,6 +194,11 @@ button {
   margin-left: auto;
 }
 
+.mode-tag {
+  font-size: 13px;
+  color: #6b5237;
+}
+
 .orders {
   flex: 1;
   min-height: 0;

@@ -806,6 +806,33 @@
   const DUCK = ['......kk..', '.....kwwk.', '.kk.kwwkwo', 'kwwkwwwwk.', 'kwwwwwwwk.', 'kWwwwwwwk.', '.kWWwwwk..', '..kkkkk...'];
   const DUCKLING = ['....kk.', '...kyyo', '.kkkyyk', 'kyyyyyk', 'kYyyyk.', '.kkkk..'];
   const EGG = ['..kk..', '.kwwk.', 'kwwwWk', 'kwwwWk', 'kwwWWk', '.kWWk.', '..kk..'];
+  const CHICK = ['...kk.', '..kyyk', '.kkyyo', 'kyyyyk', 'kYyyk.', '.kkk..', '.o.o..'];
+  const ROT = [
+    '.......M........',
+    '......Mm..m.....',
+    '.....dBBd.M.....',
+    '...dBBmBBBd.....',
+    '..dBBBBBdmBd....',
+    '.dBmBBBBBBBBd...',
+    '.BBBBdBmBBBmBd..',
+    'dBBmBBBBBBdBBBd.',
+    'eddeeddeeddeedd.'
+  ];
+  const ROT_PAL = { B: '#5c3a22', d: '#4a2e1c', e: '#3b2a22', m: '#8a9a6a', M: '#6b7a52' };
+  const HOURGLASS = [
+    '.kkkkkkkkkk.',
+    '..kwwwwwwk..',
+    '..kwyyyywk..',
+    '...kwyywk...',
+    '....kwyk....',
+    '.....kk.....',
+    '....kwwk....',
+    '...kwwywk...',
+    '..kwwyyywk..',
+    '..kyyyyyyk..',
+    '.kkkkkkkkkk.',
+    '............'
+  ];
 
   const RELICS = {
     sword: [
@@ -1008,6 +1035,35 @@
 
   function plantSprite(rows) {
     return outline(grid(rows, { w: 18, h: 24, ox: 1, bottom: 2 }), LEAF_OUTLINE);
+  }
+
+  function tint(src, color) {
+    const c = canvas(src.width, src.height);
+    const g = c.getContext('2d');
+    g.drawImage(src, 0, 0);
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = color;
+    g.fillRect(0, 0, c.width, c.height);
+    return c;
+  }
+
+  function feeder(full) {
+    return outline(paint(14, 10, function (rect) {
+      rect('#7d4e24', 1, 4, 12, 4);
+      rect('#a8703a', 1, 4, 12, 1);
+      rect('#5c3a1c', 2, 8, 2, 1);
+      rect('#5c3a1c', 10, 8, 2, 1);
+      if (!full) return;
+      rect('#f7d04a', 2, 3, 10, 1);
+      rect('#d6a021', 3, 2, 3, 1);
+      rect('#d6a021', 7, 2, 4, 1);
+    }));
+  }
+
+  function humusSpecks() {
+    return paint(16, 16, function (rect) {
+      [[3, 5], [9, 1], [12, 9], [5, 13], [8, 9], [2, 10]].forEach(function (p) { rect('#4a2e1c', p[0], p[1], 2, 1); });
+    });
   }
 
   function seedSprite() {
@@ -1247,6 +1303,12 @@
     const stages = PLANTS[crop.id];
     S.plants[crop.id] = [seed, sprout, plantSprite(stages[0]), plantSprite(stages[1])];
   });
+  S.overripe = {};
+  MF.config.crops.forEach(function (crop) { S.overripe[crop.id] = tint(S.plants[crop.id][3], 'rgba(92,58,34,0.45)'); });
+  S.rot = outline(grid(ROT, { w: 18, h: 24, ox: 1, bottom: 2, pal: ROT_PAL }));
+  S.humus = humusSpecks();
+  S.feeder = [feeder(false), feeder(true)];
+  S.icons.hourglass = grid(HOURGLASS, { w: 12, h: 12 });
 
   S.house = [house(0), house(1), house(2)];
   S.trees = [tree(5, ['#3f8a3a', '#57a845', '#7cc65a']), tree(9, ['#357a3c', '#4b9a44', '#6dbb55'])];
@@ -1260,6 +1322,9 @@
   S.lantern = lantern();
   S.glow = glow();
   S.egg = grid(EGG);
+  S.eggBad = grid(EGG, { pal: { w: '#d4d8a8', W: '#9aa56a' } });
+  const chickRight = grid(CHICK);
+  S.chick = { right: chickRight, left: flip(chickRight) };
   S.miniDrop = grid(MINI_DROP);
 
   const brown = { w: '#d9a066', W: '#a8703a' };

@@ -7,12 +7,15 @@
     MF.render.init(document.getElementById('game'));
     MF.ui.init();
     document.getElementById('favicon').href = MF.sprites.url(MF.sprites.icons.carrot);
+    MF.ui.resume();
 
     let last = performance.now();
     function frame(now) {
-      const dt = Math.max(0, Math.min((now - last) / 1000, MAX_FRAME));
+      const raw = Math.max(0, (now - last) / 1000);
+      const dt = Math.min(raw, MAX_FRAME);
       last = now;
-      MF.game.update(dt);
+      if (MF.game.isReal() && raw > MAX_FRAME) MF.ui.catchUp(raw);
+      else MF.game.update(dt);
       MF.render.draw(dt);
       MF.ui.tick(dt);
       requestAnimationFrame(frame);
