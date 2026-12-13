@@ -150,7 +150,7 @@ button {
 #side {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   width: 200px;
   height: 540px;
   padding: 10px 10px 10px 12px;
@@ -160,8 +160,8 @@ button {
 }
 
 .logo {
-  padding: 2px 0 4px;
-  font-size: 24px;
+  padding: 0 0 2px;
+  font-size: 22px;
   font-weight: 700;
   text-align: center;
   color: #fff7e6;
@@ -195,17 +195,31 @@ button {
 }
 
 .mode-tag {
-  font-size: 13px;
-  color: #6b5237;
+  display: flex;
+  margin-left: -2px;
+  cursor: help;
+}
+
+.mode-tag img.px.tiny {
+  margin-right: 0;
 }
 
 .orders {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
 }
 
+#orders {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
 .head {
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   font-size: 16px;
   font-weight: 700;
   text-align: center;
@@ -215,11 +229,15 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 46px;
-  margin-bottom: 6px;
-  padding: 5px;
+  min-height: 40px;
+  margin-bottom: 4px;
+  padding: 3px 5px;
   background: #fff3d1;
   border: 2px solid var(--ink);
+}
+
+.order:last-child {
+  margin-bottom: 0;
 }
 
 .order.wait {

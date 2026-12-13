@@ -93,13 +93,14 @@
     el.side.innerHTML =
       '<div class="logo">' + t('title') + '</div>' +
       '<div class="card stats">' +
-        (G.isReal() ? '<div class="row mode-tag" title="' + t('mode.tagTip') + '">' + ico('hourglass') + '<span>' + t('mode.tag') + '</span></div>' : '') +
         '<div class="row big">' + ico('coin') + '<span id="st-coins"></span></div>' +
         '<div class="row">' + ico('star') + '<span id="st-level"></span></div>' +
         '<div class="bar"><i id="st-xp"></i></div>' +
         '<div class="row">' + ico('drop') + '<span id="st-water"></span></div>' +
         '<div class="bar blue"><i id="st-waterbar"></i></div>' +
-        '<div class="row"><img class="px" id="st-sky" alt=""><span id="st-day"></span><span id="st-clock"></span></div>' +
+        '<div class="row"><img class="px" id="st-sky" alt=""><span id="st-day"></span><span id="st-clock"></span>' +
+          (G.isReal() ? '<span class="mode-tag" title="' + t('mode.tag') + ': ' + t('mode.tagTip') + '">' + ico('hourglass', 'tiny') + '</span>' : '') +
+        '</div>' +
       '</div>' +
       '<div class="card orders"><div class="head">' + t('orders') +
         '<span class="stock" id="request-mark"></span>' +
